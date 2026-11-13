@@ -343,8 +343,63 @@ function sanitizeAndDedupeLinkNames(links) {
     }
 }
 
+// ===== XHTTP 支持 =====
+// 解析 host:port（兼容 IPv6 方括号写法）
+function parseHostPort(input) {
+    const raw = String(input || '').trim();
+    if (!raw) return null;
+    const v6 = raw.match(/^\[([^\]]+)\](?::(\d+))?$/);
+    if (v6) return { host: v6[1], port: v6[2] ? parseInt(v6[2], 10) : null };
+    const idx = raw.lastIndexOf(':');
+    if (idx > 0 && raw.indexOf(':') === idx) {
+        const host = raw.slice(0, idx);
+        const portStr = raw.slice(idx + 1);
+        if (/^\d+$/.test(portStr)) return { host, port: parseInt(portStr, 10) };
+    }
+    return { host: raw, port: null };
+}
+
+
+// 构造 XHTTP 的 extra（上下行分离时带 downloadSettings；stream-one 不支持分离）
+function buildXhttpExtra(opts) {
+    const extra = {};
+    if (!opts) return extra;
+    const canSplit = !!opts.split && opts.mode !== 'stream-one' && !!opts.download;
+    if (canSplit) {
+        const rawDown = String(opts.download).trim();
+        const parsed = parseHostPort(rawDown);
+        const dlAddr = parsed ? parsed.host : rawDown;
+        const dlHost = String(opts.dlHost || '').trim() || dlAddr;
+        const dlSni = String(opts.dlSni || '').trim() || dlHost;
+        let dlPort = parseInt(opts.dlPort, 10);
+        if (!Number.isFinite(dlPort) && parsed && parsed.port) dlPort = parsed.port;
+        extra.downloadSettings = {
+            address: dlAddr,
+            port: Number.isFinite(dlPort) && dlPort > 0 ? dlPort : 443,
+            network: 'xhttp',
+            security: 'tls',
+            xhttpSettings: {
+                host: dlHost,
+                path: opts.dlPath || opts.path || '/',
+                mode: opts.dlMode || opts.mode || 'auto'
+            },
+            tlsSettings: {
+                serverName: dlSni,
+                alpn: ['h2', 'h3']
+            }
+        };
+    }
+    return extra;
+}
+
+// XHTTP 节点名后缀
+function xhttpSuffix(tls, split) {
+    const base = tls ? 'XHTTP-TLS' : 'XHTTP';
+    return split ? `-${base}-分离` : `-${base}`;
+}
+
 // 生成VLESS链接
-function generateLinksFromSource(list, user, workerDomain, disableNonTLS = false, customPath = '/', echConfig = null) {
+function generateLinksFromSource(list, user, workerDomain, disableNonTLS = false, customPath = '/', echConfig = null, xhttp = null) {
     const CF_HTTP_PORTS = [80, 8080, 8880, 2052, 2082, 2086, 2095];
     const CF_HTTPS_PORTS = [443, 2053, 2083, 2087, 2096, 8443];
     const defaultHttpsPorts = [443];
@@ -381,6 +436,45 @@ function generateLinksFromSource(list, user, workerDomain, disableNonTLS = false
         }
 
         portsToGenerate.forEach(({ port, tls }) => {
+            const useXhttp = !!(xhttp && xhttp.enabled);
+            const split = useXhttp && !!(xhttp.split && xhttp.download) && (xhttp.mode || 'auto') !== 'stream-one';
+            if (useXhttp) {
+                const xNodeName = `${nodeNameBase}-${port}${xhttpSuffix(tls, split)}`;
+                const xParams = new URLSearchParams({
+                    encryption: 'none',
+                    security: tls ? 'tls' : 'none',
+                    type: 'xhttp',
+                    host: workerDomain,
+                    path: wsPath,
+                    mode: xhttp.mode || 'auto'
+                });
+                if (tls) {
+                    xParams.set('sni', workerDomain);
+                    xParams.set('fp', 'chrome');
+                }
+                if (echConfig) {
+                    xParams.set('alpn', 'h3,h2,http/1.1');
+                    xParams.set('ech', echConfig);
+                }
+                if (split) {
+                    const extra = buildXhttpExtra({
+                        split: true,
+                        mode: xhttp.mode || 'auto',
+                        download: xhttp.download,
+                        dlHost: xhttp.dlHost,
+                        dlPort: xhttp.dlPort,
+                        dlSni: xhttp.dlSni,
+                        dlPath: xhttp.dlPath,
+                        dlMode: xhttp.dlMode,
+                        path: wsPath
+                    });
+                    if (extra.downloadSettings) {
+                        xParams.set('extra', JSON.stringify(extra));
+                    }
+                }
+                links.push(`${proto}://${user}@${safeIP}:${port}?${xParams.toString()}#${encodeURIComponent(xNodeName)}`);
+                return;
+            }
             if (tls) {
                 const wsNodeName = `${nodeNameBase}-${port}-WS-TLS`;
                 const wsParams = new URLSearchParams({ 
@@ -555,18 +649,48 @@ function generateVMessLinksFromSource(list, user, workerDomain, disableNonTLS = 
 }
 
 // 从GitHub IP生成链接（VLESS）
-function generateLinksFromNewIPs(list, user, workerDomain, customPath = '/', echConfig = null) {
+function generateLinksFromNewIPs(list, user, workerDomain, customPath = '/', echConfig = null, xhttp = null) {
     const CF_HTTP_PORTS = [80, 8080, 8880, 2052, 2082, 2086, 2095];
     const CF_HTTPS_PORTS = [443, 2053, 2083, 2087, 2096, 8443];
     const links = [];
     const wsPath = customPath || '/';
     const proto = 'vless';
     const echSuffix = echConfig ? `&alpn=h3%2Ch2%2Chttp%2F1.1&ech=${encodeURIComponent(echConfig)}` : '';
-    
+    const useXhttp = !!(xhttp && xhttp.enabled);
+    const split = useXhttp && !!(xhttp.split && xhttp.download) && (xhttp.mode || 'auto') !== 'stream-one';
+    const xExtra = split ? buildXhttpExtra({
+        split: true,
+        mode: xhttp.mode || 'auto',
+        download: xhttp.download,
+        dlHost: xhttp.dlHost,
+        dlPort: xhttp.dlPort,
+        dlSni: xhttp.dlSni,
+        dlPath: xhttp.dlPath,
+        dlMode: xhttp.dlMode,
+        path: wsPath
+    }) : null;
+    const xExtraSuffix = xExtra && xExtra.downloadSettings ? `&extra=${encodeURIComponent(JSON.stringify(xExtra))}` : '';
+
     list.forEach(item => {
         const nodeName = item.name.replace(/\s/g, '_');
         const port = item.port;
-        
+        const safeAddr = String(item.ip).includes(':') ? `[${item.ip}]` : item.ip;
+
+        if (useXhttp) {
+            const xMode = xhttp.mode || 'auto';
+            if (CF_HTTPS_PORTS.includes(port)) {
+                const xNodeName = `${nodeName}-${port}${xhttpSuffix(true, split)}`;
+                links.push(`${proto}://${user}@${safeAddr}:${port}?encryption=none&security=tls&sni=${workerDomain}&fp=chrome&type=xhttp&host=${workerDomain}&path=${wsPath}&mode=${xMode}${echSuffix}${xExtraSuffix}#${encodeURIComponent(xNodeName)}`);
+            } else if (CF_HTTP_PORTS.includes(port)) {
+                const xNodeName = `${nodeName}-${port}${xhttpSuffix(false, false)}`;
+                links.push(`${proto}://${user}@${safeAddr}:${port}?encryption=none&security=none&type=xhttp&host=${workerDomain}&path=${wsPath}&mode=${xMode}#${encodeURIComponent(xNodeName)}`);
+            } else {
+                const xNodeName = `${nodeName}-${port}${xhttpSuffix(true, split)}`;
+                links.push(`${proto}://${user}@${safeAddr}:${port}?encryption=none&security=tls&sni=${workerDomain}&fp=chrome&type=xhttp&host=${workerDomain}&path=${wsPath}&mode=${xMode}${echSuffix}${xExtraSuffix}#${encodeURIComponent(xNodeName)}`);
+            }
+            return;
+        }
+
         if (CF_HTTPS_PORTS.includes(port)) {
             const wsNodeName = `${nodeName}-${port}-WS-TLS`;
             const link = `${proto}://${user}@${item.ip}:${port}?encryption=none&security=tls&sni=${workerDomain}&fp=chrome&type=ws&host=${workerDomain}&path=${wsPath}${echSuffix}#${encodeURIComponent(wsNodeName)}`;
@@ -585,7 +709,7 @@ function generateLinksFromNewIPs(list, user, workerDomain, customPath = '/', ech
 }
 
 // 生成订阅内容
-async function handleSubscriptionRequest(request, user, customDomain, piu, ipv4Enabled, ipv6Enabled, ispMobile, ispUnicom, ispTelecom, evEnabled, etEnabled, vmEnabled, disableNonTLS, customPath, echConfig = null, preferredDomainInput = '', preferredIPInput = '') {
+async function handleSubscriptionRequest(request, user, customDomain, piu, ipv4Enabled, ipv6Enabled, ispMobile, ispUnicom, ispTelecom, evEnabled, etEnabled, vmEnabled, disableNonTLS, customPath, echConfig = null, preferredDomainInput = '', preferredIPInput = '', xhttp = null) {
     const url = new URL(request.url);
     const finalLinks = [];
     const workerDomain = url.hostname;  // workerDomain始终是请求的hostname
@@ -599,7 +723,7 @@ async function handleSubscriptionRequest(request, user, customDomain, piu, ipv4E
         const useVL = hasProtocol ? evEnabled : true;  // 如果没有选择任何协议，默认使用VLESS
         
         if (useVL) {
-            finalLinks.push(...generateLinksFromSource(list, user, nodeDomain, disableNonTLS, wsPath, echConfig));
+            finalLinks.push(...generateLinksFromSource(list, user, nodeDomain, disableNonTLS, wsPath, echConfig, xhttp));
         }
         if (etEnabled) {
             finalLinks.push(...await generateTrojanLinksFromSource(list, user, nodeDomain, disableNonTLS, wsPath, echConfig));
@@ -661,7 +785,7 @@ async function handleSubscriptionRequest(request, user, customDomain, piu, ipv4E
                         const useVL = hasProtocol ? evEnabled : true;
                         
                         if (useVL) {
-                            finalLinks.push(...generateLinksFromNewIPs(IP列表, user, nodeDomain, wsPath, echConfig));
+                            finalLinks.push(...generateLinksFromNewIPs(IP列表, user, nodeDomain, wsPath, echConfig, xhttp));
                         }
                     }
                 }
@@ -710,7 +834,7 @@ async function handleSubscriptionRequest(request, user, customDomain, piu, ipv4E
                         const useVL = hasProtocol ? evEnabled : true;
                         
                         if (useVL) {
-                            finalLinks.push(...generateLinksFromNewIPs(IP列表, user, nodeDomain, wsPath, echConfig));
+                            finalLinks.push(...generateLinksFromNewIPs(IP列表, user, nodeDomain, wsPath, echConfig, xhttp));
                         }
                     }
                 }
@@ -722,7 +846,7 @@ async function handleSubscriptionRequest(request, user, customDomain, piu, ipv4E
                     const useVL = hasProtocol ? evEnabled : true;
                     
                     if (useVL) {
-                        finalLinks.push(...generateLinksFromNewIPs(newIPList, user, nodeDomain, wsPath, echConfig));
+                        finalLinks.push(...generateLinksFromNewIPs(newIPList, user, nodeDomain, wsPath, echConfig, xhttp));
                     }
                 }
             }
@@ -1128,6 +1252,32 @@ function generateClashConfig(links) {
         const sni = link.match(/sni=([^&#]+)/)?.[1] || '';
         const echParam = link.match(/[?&]ech=([^&#]+)/)?.[1];
         const echDomain = echParam ? safeDecode(echParam).split('+')[0] : '';
+        const isXhttp = /[?&]type=xhttp(&|#|$)/.test(link);
+        const xMode = (link.match(/[?&]mode=([^&#]+)/)?.[1] || 'auto').toLowerCase();
+        let dl = null;
+        if (isXhttp) {
+            const extraRaw = link.match(/[?&]extra=([^&#]+)/)?.[1];
+            if (extraRaw) {
+                try {
+                    const extraObj = JSON.parse(safeDecode(extraRaw));
+                    const ds = extraObj && extraObj.downloadSettings;
+                    if (ds) {
+                        const dsx = ds.xhttpSettings || {};
+                        const dst = ds.tlsSettings || {};
+                        dl = {
+                            server: ds.address || dst.serverName || '',
+                            port: ds.port || 443,
+                            path: dsx.path || path,
+                            host: dsx.host || dst.serverName || '',
+                            sni: dst.serverName || '',
+                            mode: dsx.mode || 'auto'
+                        };
+                    }
+                } catch (e) {
+                    dl = null;
+                }
+            }
+        }
 
         yaml += `  - name: ${name}\n`;
         yaml += `    type: vless\n`;
@@ -1135,11 +1285,32 @@ function generateClashConfig(links) {
         yaml += `    port: ${port}\n`;
         yaml += `    uuid: ${uuid}\n`;
         yaml += `    tls: ${tls}\n`;
-        yaml += `    network: ws\n`;
-        yaml += `    ws-opts:\n`;
-        yaml += `      path: ${path}\n`;
-        yaml += `      headers:\n`;
-        yaml += `        Host: ${host}\n`;
+        if (isXhttp) {
+            yaml += `    network: xhttp\n`;
+            yaml += `    xhttp-opts:\n`;
+            yaml += `      mode: ${xMode}\n`;
+            yaml += `      path: ${path}\n`;
+            if (host) {
+                yaml += `      host: ${host}\n`;
+                yaml += `      headers:\n`;
+                yaml += `        Host: ${host}\n`;
+            }
+            if (dl) {
+                yaml += `      download-settings:\n`;
+                yaml += `        server: ${dl.server}\n`;
+                yaml += `        port: ${dl.port}\n`;
+                yaml += `        path: ${dl.path}\n`;
+                if (dl.host) yaml += `        host: ${dl.host}\n`;
+                if (dl.sni) yaml += `        sni: ${dl.sni}\n`;
+                yaml += `        mode: ${String(dl.mode).toLowerCase()}\n`;
+            }
+        } else {
+            yaml += `    network: ws\n`;
+            yaml += `    ws-opts:\n`;
+            yaml += `      path: ${path}\n`;
+            yaml += `      headers:\n`;
+            yaml += `        Host: ${host}\n`;
+        }
         if (sni) {
             yaml += `    servername: ${sni}\n`;
         }
@@ -1175,20 +1346,26 @@ function generateClashConfig(links) {
     return yaml;
 }
 
-// 生成Surge配置
+// 生成Surge配置（Surge 不支持 XHTTP，此处会跳过 XHTTP 节点）
 function generateSurgeConfig(links) {
+    const isXhttpLink = (link) => /[?&]type=xhttp(&|#|$)/.test(link);
+    const usable = links.filter(link => !isXhttpLink(link));
     let config = '[Proxy]\n';
-    links.forEach(link => {
+    usable.forEach(link => {
         const name = decodeURIComponent(link.split('#')[1] || '节点');
         config += `${name} = vless, ${link.match(/@([^:]+):(\d+)/)?.[1] || ''}, ${link.match(/@[^:]+:(\d+)/)?.[1] || '443'}, username=${link.match(/vless:\/\/([^@]+)@/)?.[1] || ''}, tls=${link.includes('security=tls')}, ws=true, ws-path=${link.match(/path=([^&#]+)/)?.[1] || '/'}, ws-headers=Host:${link.match(/host=([^&#]+)/)?.[1] || ''}\n`;
     });
-    config += '\n[Proxy Group]\nPROXY = select, ' + links.map((_, i) => decodeURIComponent(links[i].split('#')[1] || `节点${i + 1}`)).join(', ') + '\n';
+    if (usable.length === 0) {
+        config += '# 当前订阅仅包含 XHTTP 节点，Surge 不支持 XHTTP 传输，请在面板中关闭 XHTTP 后重新生成\n';
+    }
+    config += '\n[Proxy Group]\nPROXY = select, ' + usable.map((link, i) => decodeURIComponent(link.split('#')[1] || `节点${i + 1}`)).join(', ') + '\n';
     return config;
 }
 
-// 生成Quantumult配置
+// 生成Quantumult配置（Quantumult X 不支持 XHTTP，此处会跳过 XHTTP 节点）
 function generateQuantumultConfig(links) {
-    return btoa(links.join('\n'));
+    const isXhttpLink = (link) => /[?&]type=xhttp(&|#|$)/.test(link);
+    return btoa(links.filter(link => !isXhttpLink(link)).join('\n'));
 }
 
 // 生成iOS 26风格的主页
@@ -1840,6 +2017,52 @@ function generateHomePage(scuValue) {
                 <label style="margin-top: 12px; display: block;">ECH 域名（可选）</label>
                 <input type="text" id="customECHDomain" placeholder="例如: cloudflare-ech.com" style="font-size: 14px;">
             </div>
+
+            <div class="list-item" onclick="toggleSwitch('switchXHTTP')" style="margin-top: 8px;">
+                <div>
+                    <div class="list-item-label">XHTTP 传输</div>
+                    <div class="list-item-description">启用后节点改用 XHTTP 传输（关闭则保持 WebSocket）</div>
+                </div>
+                <div class="switch" id="switchXHTTP"></div>
+            </div>
+            <div class="form-group" id="xhttpOptionsGroup" style="margin-top: 12px; display: none;">
+                <label>XHTTP 模式</label>
+                <select id="xhttpMode" style="font-size: 14px;">
+                    <option value="auto" selected>auto（推荐，服务端自适应）</option>
+                    <option value="stream-up">stream-up（上行长连接，需 CDN 支持 gRPC）</option>
+                    <option value="packet-up">packet-up（上行分片 POST）</option>
+                    <option value="stream-one">stream-one（单连接，不支持上下行分离）</option>
+                </select>
+                <small style="display: block; margin-top: 6px; color: #86868b; font-size: 13px;">需与服务端入站的 XHTTP 模式一致；stream-one 无法做上下行分离</small>
+            </div>
+
+            <div class="list-item" id="xsplitItem" onclick="toggleSwitch('switchXSplit')" style="margin-top: 8px; display: none;">
+                <div>
+                    <div class="list-item-label">上下行分离</div>
+                    <div class="list-item-description">上行与下行分别走不同的地址（例如上行 CF、下行 CloudFront）</div>
+                </div>
+                <div class="switch" id="switchXSplit"></div>
+            </div>
+            <div class="form-group" id="xsplitGroup" style="margin-top: 12px; display: none;">
+                <label>下行地址（必填）</label>
+                <input type="text" id="xdown" placeholder="例如: d111111abcdef8.cloudfront.net" style="font-size: 14px;">
+                <small style="display: block; margin-top: 6px; color: #86868b; font-size: 13px;">下行流量的目标域名或 IP，可写成 host:port</small>
+                <label style="margin-top: 12px; display: block;">下行端口（可选）</label>
+                <input type="text" id="xdownport" placeholder="默认 443" style="font-size: 14px;">
+                <label style="margin-top: 12px; display: block;">下行 Host 头（可选，默认同下行地址）</label>
+                <input type="text" id="xdownhost" placeholder="例如: d111111abcdef8.cloudfront.net" style="font-size: 14px;">
+                <label style="margin-top: 12px; display: block;">下行 SNI（可选，默认同下行 Host）</label>
+                <input type="text" id="xdownsni" placeholder="下行 TLS 握手用的 SNI，证书需匹配" style="font-size: 14px;">
+                <label style="margin-top: 12px; display: block;">下行路径（可选，默认同上行路径）</label>
+                <input type="text" id="xdownpath" placeholder="例如: /CloudFront/" style="font-size: 14px;">
+                <label style="margin-top: 12px; display: block;">下行模式（可选，默认 auto）</label>
+                <select id="xdownmode" style="font-size: 14px;">
+                    <option value="" selected>跟随上行</option>
+                    <option value="auto">auto</option>
+                    <option value="stream-up">stream-up</option>
+                    <option value="packet-up">packet-up</option>
+                </select>
+            </div>
         </div>
         
         <div class="footer">
@@ -1860,7 +2083,9 @@ function generateHomePage(scuValue) {
             switchTJ: false,
             switchVM: false,
             switchTLS: false,
-            switchECH: false
+            switchECH: false,
+            switchXHTTP: false,
+            switchXSplit: false
         };
         
         function toggleSwitch(id) {
@@ -1876,7 +2101,48 @@ function generateHomePage(scuValue) {
                     if (tlsEl) tlsEl.classList.add('active');
                 }
             }
+            if (id === 'switchXHTTP') {
+                const xOpt = document.getElementById('xhttpOptionsGroup');
+                if (xOpt) xOpt.style.display = switches.switchXHTTP ? 'block' : 'none';
+                const splitItem = document.getElementById('xsplitItem');
+                if (splitItem) splitItem.style.display = switches.switchXHTTP ? 'flex' : 'none';
+                if (!switches.switchXHTTP) {
+                    switches.switchXSplit = false;
+                    const splitEl = document.getElementById('switchXSplit');
+                    if (splitEl) splitEl.classList.remove('active');
+                    const splitGroup = document.getElementById('xsplitGroup');
+                    if (splitGroup) splitGroup.style.display = 'none';
+                }
+                syncXSplitAvailability();
+            }
+            if (id === 'switchXSplit') {
+                const splitGroup = document.getElementById('xsplitGroup');
+                if (splitGroup) splitGroup.style.display = switches.switchXSplit ? 'block' : 'none';
+            }
         }
+
+        // stream-one 无法上下行分离，选中时禁用分离开关
+        function syncXSplitAvailability() {
+            const modeEl = document.getElementById('xhttpMode');
+            const splitItem = document.getElementById('xsplitItem');
+            if (!modeEl || !splitItem) return;
+            const isStreamOne = modeEl.value === 'stream-one';
+            splitItem.style.opacity = isStreamOne ? '0.45' : '';
+            splitItem.style.pointerEvents = isStreamOne ? 'none' : '';
+            if (isStreamOne && switches.switchXSplit) {
+                switches.switchXSplit = false;
+                const splitEl = document.getElementById('switchXSplit');
+                if (splitEl) splitEl.classList.remove('active');
+                const splitGroup = document.getElementById('xsplitGroup');
+                if (splitGroup) splitGroup.style.display = 'none';
+            }
+        }
+
+        // 脚本在表单之后执行，可直接绑定（不依赖 DOMContentLoaded）
+        (function () {
+            const modeEl = document.getElementById('xhttpMode');
+            if (modeEl) modeEl.addEventListener('change', syncXSplitAvailability);
+        })();
         
         
         // 订阅转换地址（从服务器注入）
@@ -1956,6 +2222,36 @@ function generateHomePage(scuValue) {
             // 添加自定义路径
             if (customPath && customPath !== '/') {
                 subscriptionUrl += \`&path=\${encodeURIComponent(customPath)}\`;
+            }
+
+            // XHTTP 传输与上下行分离
+            if (switches.switchXHTTP) {
+                subscriptionUrl += '&xt=1';
+                const xModeEl = document.getElementById('xhttpMode');
+                const xMode = xModeEl ? xModeEl.value : 'auto';
+                if (xMode && xMode !== 'auto') {
+                    subscriptionUrl += \`&xmode=\${encodeURIComponent(xMode)}\`;
+                }
+                if (switches.switchXSplit && xMode !== 'stream-one') {
+                    const xdown = (document.getElementById('xdown').value || '').trim();
+                    if (!xdown) {
+                        alert('已开启上下行分离，请填写下行地址');
+                        return;
+                    }
+                    subscriptionUrl += '&xsplit=1';
+                    subscriptionUrl += \`&xdown=\${encodeURIComponent(xdown)}\`;
+                    const xdownport = (document.getElementById('xdownport').value || '').trim();
+                    if (xdownport) subscriptionUrl += \`&xdownport=\${encodeURIComponent(xdownport)}\`;
+                    const xdownhost = (document.getElementById('xdownhost').value || '').trim();
+                    if (xdownhost) subscriptionUrl += \`&xdownhost=\${encodeURIComponent(xdownhost)}\`;
+                    const xdownsni = (document.getElementById('xdownsni').value || '').trim();
+                    if (xdownsni) subscriptionUrl += \`&xdownsni=\${encodeURIComponent(xdownsni)}\`;
+                    const xdownpath = (document.getElementById('xdownpath').value || '').trim();
+                    if (xdownpath) subscriptionUrl += \`&xdownpath=\${encodeURIComponent(xdownpath)}\`;
+                    const xdownmodeEl = document.getElementById('xdownmode');
+                    const xdownmode = xdownmodeEl ? xdownmodeEl.value : '';
+                    if (xdownmode) subscriptionUrl += \`&xdownmode=\${encodeURIComponent(xdownmode)}\`;
+                }
             }
             
             let finalUrl = subscriptionUrl;
@@ -2316,7 +2612,25 @@ export default {
             // 自定义路径
             const customPath = url.searchParams.get('path') || '/';
 
-            return await handleSubscriptionRequest(request, uuid, domain, piu, ipv4Enabled, ipv6Enabled, ispMobile, ispUnicom, ispTelecom, evEnabled, etEnabled, vmEnabled, disableNonTLS, customPath, echConfig, preferredDomainInput, preferredIPInput);
+            // XHTTP 传输（xt=1 启用；xsplit=1 开启上下行分离）
+            const xtParam = url.searchParams.get('xt');
+            const xhttpEnabled = xtParam === '1' || xtParam === 'yes';
+            const xhttp = xhttpEnabled ? {
+                enabled: true,
+                mode: url.searchParams.get('xmode') || 'auto',
+                split: (url.searchParams.get('xsplit') || '') === '1',
+                download: url.searchParams.get('xdown') || '',
+                dlHost: url.searchParams.get('xdownhost') || '',
+                dlPort: url.searchParams.get('xdownport') || '',
+                dlSni: url.searchParams.get('xdownsni') || '',
+                dlPath: url.searchParams.get('xdownpath') || '',
+                dlMode: url.searchParams.get('xdownmode') || ''
+            } : null;
+            if (xhttp && xhttp.split && !xhttp.download) {
+                xhttp.split = false;
+            }
+
+            return await handleSubscriptionRequest(request, uuid, domain, piu, ipv4Enabled, ipv6Enabled, ispMobile, ispUnicom, ispTelecom, evEnabled, etEnabled, vmEnabled, disableNonTLS, customPath, echConfig, preferredDomainInput, preferredIPInput, xhttp);
         }
         
         return new Response('Not Found', { status: 404 });

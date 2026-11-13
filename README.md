@@ -12,6 +12,7 @@ GitHub: https://github.com/byJoey/yx-auto
 - 多协议支持：VLESS、Trojan、VMess
 - 多客户端格式：Clash、Surge、Quantumult X等
 - 运营商筛选：可以按移动/联通/电信筛选
+- XHTTP传输：可切换 XHTTP（默认仍是 WebSocket），支持上下行分离（上行/下行走不同地址）
 
 ## 部署
 
@@ -60,6 +61,25 @@ https://your-worker.workers.dev/{UUID}/sub?domain=your-domain.com&epd=yes&epi=ye
 - `ipv4/ipv6` - IP版本选择（默认都开启）
 - `ispMobile/ispUnicom/ispTelecom` - 运营商筛选（默认都开启）
 - `target` - 输出格式（base64/clash/surge/quantumult）
+- `path` - 自定义路径（默认`/`）
+
+XHTTP 相关参数（不传 `xt` 则完全沿用原来的 WebSocket 行为）：
+
+- `xt` - 设为 `1` 或 `yes` 启用 XHTTP 传输
+- `xmode` - XHTTP 模式：`auto`（默认）/`stream-up`/`packet-up`/`stream-one`，需与服务端入站一致
+- `xsplit` - 设为 `1` 启用上下行分离（必须同时提供 `xdown`）
+- `xdown` - 下行地址（域名或 IP，可写成 `host:port`），上下行分离时必填
+- `xdownport` - 下行端口（默认 443）
+- `xdownhost` - 下行 Host 头（默认同下行地址）
+- `xdownsni` - 下行 TLS SNI（默认同下行 Host，证书必须匹配）
+- `xdownpath` - 下行路径（默认同上行路径）
+- `xdownmode` - 下行 XHTTP 模式（默认跟随上行）
+
+示例（上行走 Cloudflare、下行走 CloudFront）：
+
+```
+https://your-worker.workers.dev/{UUID}/sub?domain=proxy.example.com&xt=1&xmode=stream-up&path=/CloudFront/&xsplit=1&xdown=d111111abcdef8.cloudfront.net&xdownsni=d111111abcdef8.cloudfront.net&xdownpath=/CloudFront/
+```
 
 ## 注意事项
 
@@ -67,3 +87,7 @@ https://your-worker.workers.dev/{UUID}/sub?domain=your-domain.com&epd=yes&epi=ye
 - 生成的节点需要配合你自己的服务器使用
 - UUID必须是标准格式（xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx）
 - VMess参数用的是`mess`不是`vm`，因为`vm`会被某些地方屏蔽
+- **XHTTP 需要客户端支持**：Xray-core 1.8.16+、mihomo（Clash.Meta）1.19+、sing-box 目前不支持 XHTTP
+- **`stream-one` 不能做上下行分离**，因为它上下行共用一条连接；面板选中 stream-one 时会自动禁用分离开关
+- **Surge 不支持 XHTTP**，选择 Surge 输出时会自动跳过 XHTTP 节点；Quantumult X 同理只保留 ws 节点
+- 上下行分离时，下行不通会导致整个节点不可用（客户端先建下行连接再建上行），排查时请先确认 `xdown` 地址可达、证书与 SNI 匹配
