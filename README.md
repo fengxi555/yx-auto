@@ -12,6 +12,7 @@ GitHub: https://github.com/byJoey/yx-auto
 - 多协议支持：VLESS、Trojan、VMess
 - 多客户端格式：Clash、Surge、Quantumult X等
 - 运营商筛选：可以按移动/联通/电信筛选
+- 国家/地区筛选：可按国家码（US/JP/SG…）筛选优选IP，自动识别 LAX/SJC/HKG 等机房码
 - XHTTP传输：可切换 XHTTP（默认仍是 WebSocket），支持上下行分离（上行/下行走不同地址）
 
 ## 部署
@@ -60,8 +61,18 @@ https://your-worker.workers.dev/{UUID}/sub?domain=your-domain.com&epd=yes&epi=ye
 - `mess` - 启用VMess（默认no，注意不是vm，会被屏蔽）
 - `ipv4/ipv6` - IP版本选择（默认都开启）
 - `ispMobile/ispUnicom/ispTelecom` - 运营商筛选（默认都开启）
+- `cc` - 国家/地区筛选（可选，不传=不筛选），例如 `cc=US` 或 `cc=US,JP,SG`
 - `target` - 输出格式（base64/clash/surge/quantumult）
 - `path` - 自定义路径（默认`/`）
+
+国家/地区筛选（`cc`）说明：
+
+- 按节点名里标注的国家码或机房码筛选。`cc=US` 会同时匹配 `US`、`LAX`、`SJC`、`SEA` 这类美国机房码，不用自己换算
+- 支持中文地区名（如 `cc=US` 也能匹配节点名里的「美国」）
+- 多个代码用逗号/空格/分号分隔，如 `cc=US,JP,SG`，命中任意一个即保留
+- 筛选语义与「运营商选择」一致：**只排除明确标了其它地区的节点**。节点名里完全不带地区标记的（如某些自建节点源），无法判断归属会原样保留，不会被误删
+- 若候选全部标注了其它地区、筛选后一条不剩，则返回空列表（提示该组合没有可用节点），不会把不匹配的节点退回
+- 第三方列表常在字母间插入零宽字符（`U\u200bS\u200b`），已做清理，不影响匹配
 
 XHTTP 相关参数（不传 `xt` 则完全沿用原来的 WebSocket 行为）：
 

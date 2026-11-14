@@ -347,6 +347,119 @@ function dedupePreferredEntries(list) {
     return order.map(key => picked.get(key).item);
 }
 
+// 机房代码 → 国家码映射：第三方优选列表常用机场码（LAX/HKG/SIN…）而不是国家码，
+// 用户填 US 时应该能把 LAX、SJC、NRT 这类也认出来（NRT→JP，别搞混）
+const REGION_COLO_MAP = {
+    // 美国
+    LAX: 'US', SJC: 'US', SFO: 'US', SEA: 'US', PDX: 'US',
+    IAD: 'US', EWR: 'US', JFK: 'US', BOS: 'US', ORD: 'US', DFW: 'US',
+    ATL: 'US', MIA: 'US', DEN: 'US', PHX: 'US', LAS: 'US', HNL: 'US', MSP: 'US',
+    // 亚太
+    HKG: 'HK', SIN: 'SG', NRT: 'JP', HND: 'JP', KIX: 'JP', ITM: 'JP', NGO: 'JP',
+    ICN: 'KR', GMP: 'KR', TPE: 'TW', KHH: 'TW', MNL: 'PH', BKK: 'TH',
+    KUL: 'MY', CGK: 'ID', SGN: 'VN', HAN: 'VN', BOM: 'IN', DEL: 'IN',
+    MAA: 'IN', SYD: 'AU', MEL: 'AU', BNE: 'AU', PER: 'AU', AKL: 'NZ',
+    // 欧洲
+    FRA: 'DE', MUC: 'DE', BER: 'DE', DUS: 'DE', HAM: 'DE',
+    LHR: 'GB', LON: 'GB', MAN: 'GB', AMS: 'NL', CDG: 'FR', PAR: 'FR', MRS: 'FR',
+    MAD: 'ES', BCN: 'ES', MXP: 'IT', MIL: 'IT', FCO: 'IT', ROM: 'IT',
+    ZRH: 'CH', VIE: 'AT', WAW: 'PL', PRG: 'CZ', BUD: 'HU',
+    ARN: 'SE', OSL: 'NO', HEL: 'FI', CPH: 'DK', DUB: 'IE', BRU: 'BE', LIS: 'PT',
+    DME: 'RU', SVO: 'RU', IST: 'TR', TLV: 'IL',
+    // 中东 / 非洲 / 美洲
+    DXB: 'AE', DOH: 'QA', RUH: 'SA', JNB: 'ZA', CPT: 'ZA', CAI: 'EG', LOS: 'NG',
+    NBO: 'KE', GRU: 'BR', GIG: 'BR', EZE: 'AR', SCL: 'CL', BOG: 'CO', LIM: 'PE',
+    MEX: 'MX', YYZ: 'CA', YVR: 'CA', YUL: 'CA',
+};
+
+// 部分列表直接写中文地区名
+const REGION_CN_ALIASES = {
+    US: ['美国', '美國'], JP: ['日本'], KR: ['韩国', '韓國'], HK: ['香港'],
+    TW: ['台湾', '台灣'], SG: ['新加坡'], MY: ['马来西亚'], TH: ['泰国'],
+    VN: ['越南'], PH: ['菲律宾'], ID: ['印尼', '印度尼西亚'], IN: ['印度'],
+    AU: ['澳大利亚', '澳洲'], NZ: ['新西兰'], DE: ['德国', '德國'],
+    GB: ['英国', '英國'], FR: ['法国', '法國'], NL: ['荷兰'], IT: ['意大利'],
+    ES: ['西班牙'], CH: ['瑞士'], SE: ['瑞典'], NO: ['挪威'], FI: ['芬兰'],
+    DK: ['丹麦'], PL: ['波兰'], RU: ['俄罗斯'], TR: ['土耳其'], AE: ['阿联酋'],
+    BR: ['巴西'], CA: ['加拿大'], MX: ['墨西哥'], ZA: ['南非'], IL: ['以色列'],
+};
+
+// 去掉零宽水印，但**保留大小写**：列表里的国家码/机房码都是大写（US、LAX、SJC），
+// 保留大小写能避免「Mia优选」中的 Mia 被误判成迈阿密机房码 MIA
+function stripInvisibleChars(name) {
+    return String(name || '').replace(/[\u200b-\u200f\ufeff]/g, '');
+}
+
+// 把 "US,JP sg" / "US JP" / "US；SG" 这类输入拆成大写代码数组
+function parseCountryCodes(input) {
+    return String(input || '')
+        .split(/[\s,，;；、|/\\]+/)
+        .map(s => s.trim().toUpperCase())
+        .filter(Boolean);
+}
+
+// 字母边界匹配。国家码用忽略大小写（用户自建列表可能写小写 us），
+// 机房码用大小写敏感（避免「Mia优选」命中 MIA、「RELAX」命中 LAX）
+function regionCodeRegex(code, ignoreCase) {
+    const escaped = String(code).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return new RegExp('(?<![A-Za-z])' + escaped + '(?![A-Za-z])', ignoreCase ? 'i' : '');
+}
+
+// 节点名是否命中所选国家/机房码：直接命中代码，或命中映射到该国家的机房码/中文名
+function matchRegionByName(name, codes) {
+    if (!codes || codes.length === 0) return true;
+    const raw = stripInvisibleChars(name);
+    if (!raw) return false;
+    for (const code of codes) {
+        if (regionCodeRegex(code, true).test(raw)) return true;
+        for (const colo of Object.keys(REGION_COLO_MAP)) {
+            if (REGION_COLO_MAP[colo] === code && regionCodeRegex(colo, false).test(raw)) return true;
+        }
+        const aliases = REGION_CN_ALIASES[code];
+        if (aliases && aliases.some(a => raw.includes(a))) return true;
+    }
+    return false;
+}
+
+// 会被认作「地区标记」的国家码：机房码映射表里出现过的国家，外加列表里偶尔直接写的 CN。
+// 大小写敏感匹配（列表里都是大写 US/JP/SG），避免把英文单词 in / no / it 当成国家码
+const REGION_MARKER_CODES = Array.from(new Set(Object.values(REGION_COLO_MAP))).concat(['CN']);
+
+// 节点名里是否带有任何可识别的地区标记（国家码 / 机房码 / 中文地区名）。
+// 用于区分「明确标了别的地区」和「压根没标地区」这两种情况
+function hasRegionMarker(name) {
+    const raw = stripInvisibleChars(name);
+    if (!raw) return false;
+    for (const colo of Object.keys(REGION_COLO_MAP)) {
+        if (regionCodeRegex(colo, false).test(raw)) return true;
+    }
+    for (const code of REGION_MARKER_CODES) {
+        if (regionCodeRegex(code, false).test(raw)) return true;
+    }
+    for (const aliases of Object.values(REGION_CN_ALIASES)) {
+        if (aliases.some(a => raw.includes(a))) return true;
+    }
+    return false;
+}
+
+// 按国家/地区码过滤优选列表。语义是「黑名单」——只排除明确标了其它地区的，与 filterIPListByISP 对齐：
+//   · 名字里带地区标记、命中所选 → 保留
+//   · 名字里带地区标记、不命中   → 排除
+//   · 名字里完全不带地区标记     → 保留（信息不足，不凭猜测剔除）
+function filterIPListByCountry(list, codes) {
+    if (!Array.isArray(list) || list.length === 0) return list || [];
+    if (!codes || codes.length === 0) return list;
+    const kept = list.filter(item => {
+        const label = item && (item.name || item.isp || '');
+        if (!hasRegionMarker(label)) return true;   // 没标地区 → 保留
+        return matchRegionByName(label, codes);     // 标了地区 → 只留命中的
+    });
+    if (kept.length === 0) {
+        console.warn('国家码筛选后无可用节点（候选全部标注了其它地区）:', codes.join(','));
+    }
+    return kept;
+}
+
 // 统一清理节点名（去零宽水印等不可见字符）并在本订阅内去重（重复名追加 _2/_3…）
 function sanitizeAndDedupeLinkNames(links) {
     const used = new Map();
@@ -740,7 +853,7 @@ function generateLinksFromNewIPs(list, user, workerDomain, customPath = '/', ech
 }
 
 // 生成订阅内容
-async function handleSubscriptionRequest(request, user, customDomain, piu, ipv4Enabled, ipv6Enabled, ispMobile, ispUnicom, ispTelecom, evEnabled, etEnabled, vmEnabled, disableNonTLS, customPath, echConfig = null, preferredDomainInput = '', preferredIPInput = '', xhttp = null) {
+async function handleSubscriptionRequest(request, user, customDomain, piu, ipv4Enabled, ipv6Enabled, ispMobile, ispUnicom, ispTelecom, evEnabled, etEnabled, vmEnabled, disableNonTLS, customPath, echConfig = null, preferredDomainInput = '', preferredIPInput = '', xhttp = null, countryCodes = []) {
     const url = new URL(request.url);
     const finalLinks = [];
     const workerDomain = url.hostname;  // workerDomain始终是请求的hostname
@@ -776,8 +889,11 @@ async function handleSubscriptionRequest(request, user, customDomain, piu, ipv4E
         try {
             const customIPList = dedupePreferredEntries(await parseCustomPreferredIPs(preferredIPInput));
             const dynamicIPList = customIPList.length > 0
-                ? filterIPListByISP(customIPList, ispMobile, ispUnicom, ispTelecom)
-                : dedupePreferredEntries(await fetchDynamicIPs(ipv4Enabled, ipv6Enabled, ispMobile, ispUnicom, ispTelecom));
+                // 注意顺序：必须先按运营商筛选、再去重。
+                // 有些列表会把同一批 IP 同时标成「移动/联通/电信」（如 cfyes），
+                // 若先去重会留下先出现的「移动」那份，导致只勾联通时一个都筛不出来。
+                ? filterIPListByCountry(dedupePreferredEntries(filterIPListByISP(customIPList, ispMobile, ispUnicom, ispTelecom)), countryCodes)
+                : filterIPListByCountry(dedupePreferredEntries(await fetchDynamicIPs(ipv4Enabled, ipv6Enabled, ispMobile, ispUnicom, ispTelecom)), countryCodes);
             if (dynamicIPList.length > 0) {
                 await addNodesFromList(dynamicIPList);
             }
@@ -789,13 +905,63 @@ async function handleSubscriptionRequest(request, user, customDomain, piu, ipv4E
     // GitHub优选 / 优选API
     if (egi) {
         try {
-            // 检查是否是优选API URL（以https://开头）
-            if (piu && piu.toLowerCase().startsWith('https://')) {
+            // 注意：多行输入（多个URL/IP混排）必须优先走多行分支，
+            // 否则整段字符串因以 https:// 开头会被当成一个 URL 去 fetch 而失败
+            if (piu && piu.includes('\n')) {
+                // 支持多行文本，包含混合格式（优选API URL + IP列表）
+                const 完整优选列表 = await 整理成数组(piu);
+                const 优选API = [], 优选IP = [], 其他节点 = [];
+
+                for (const 元素 of 完整优选列表) {
+                    if (元素.toLowerCase().startsWith('https://')) {
+                        优选API.push(元素);
+                    } else if (元素.toLowerCase().includes('://')) {
+                        其他节点.push(元素);
+                    } else {
+                        优选IP.push(元素);
+                    }
+                }
+
+                // 从优选API获取IP
+                if (优选API.length > 0) {
+                    const 优选API的IP = await 请求优选API(优选API);
+                    优选IP.push(...优选API的IP);
+                }
+
+                // 解析所有IP并生成节点
+                if (优选IP.length > 0) {
+                    const IP列表 = filterIPListByCountry(dedupePreferredEntries(filterIPListByISP(优选IP.map(原始地址 => {
+                        const regex = /^(\[[\da-fA-F:]+\]|[\d.]+|[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?)*)(?::(\d+))?(?:#(.+))?$/;
+                        const match = 原始地址.match(regex);
+
+                        if (match) {
+                            const 节点地址 = match[1].replace(/[\[\]]/g, '');
+                            const 节点端口 = match[2] || 443;
+                            const 节点备注 = match[3] || 节点地址;
+                            return {
+                                ip: 节点地址,
+                                port: parseInt(节点端口),
+                                name: 节点备注
+                            };
+                        }
+                        return null;
+                    }).filter(item => item !== null), ispMobile, ispUnicom, ispTelecom)), countryCodes);
+
+                    if (IP列表.length > 0) {
+                        const hasProtocol = evEnabled || etEnabled || vmEnabled;
+                        const useVL = hasProtocol ? evEnabled : true;
+
+                        if (useVL) {
+                            finalLinks.push(...generateLinksFromNewIPs(IP列表, user, nodeDomain, wsPath, echConfig, xhttp, disableNonTLS));
+                        }
+                    }
+                }
+            } else if (piu && piu.toLowerCase().startsWith('https://')) {
                 // 从优选API获取IP列表
                 const 优选API的IP = await 请求优选API([piu]);
                 if (优选API的IP && 优选API的IP.length > 0) {
                     // 解析IP字符串格式：IP:端口#备注
-                    const IP列表 = dedupePreferredEntries(优选API的IP.map(原始地址 => {
+                    const IP列表 = filterIPListByCountry(dedupePreferredEntries(filterIPListByISP(优选API的IP.map(原始地址 => {
                         // 统一正则: 匹配 域名/IPv4/IPv6地址 + 可选端口 + 可选备注
                         const regex = /^(\[[\da-fA-F:]+\]|[\d.]+|[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?)*)(?::(\d+))?(?:#(.+))?$/;
                         const match = 原始地址.match(regex);
@@ -811,61 +977,12 @@ async function handleSubscriptionRequest(request, user, customDomain, piu, ipv4E
                             };
                         }
                         return null;
-                    }).filter(item => item !== null));
+                    }).filter(item => item !== null), ispMobile, ispUnicom, ispTelecom)), countryCodes);
 
                     if (IP列表.length > 0) {
                         const hasProtocol = evEnabled || etEnabled || vmEnabled;
                         const useVL = hasProtocol ? evEnabled : true;
-                        
-                        if (useVL) {
-                            finalLinks.push(...generateLinksFromNewIPs(IP列表, user, nodeDomain, wsPath, echConfig, xhttp, disableNonTLS));
-                        }
-                    }
-                }
-            } else if (piu && piu.includes('\n')) {
-                // 支持多行文本，包含混合格式（优选API URL + IP列表）
-                const 完整优选列表 = await 整理成数组(piu);
-                const 优选API = [], 优选IP = [], 其他节点 = [];
-                
-                for (const 元素 of 完整优选列表) {
-                    if (元素.toLowerCase().startsWith('https://')) {
-                        优选API.push(元素);
-                    } else if (元素.toLowerCase().includes('://')) {
-                        其他节点.push(元素);
-                    } else {
-                        优选IP.push(元素);
-                    }
-                }
-                
-                // 从优选API获取IP
-                if (优选API.length > 0) {
-                    const 优选API的IP = await 请求优选API(优选API);
-                    优选IP.push(...优选API的IP);
-                }
-                
-                // 解析所有IP并生成节点
-                if (优选IP.length > 0) {
-                    const IP列表 = dedupePreferredEntries(优选IP.map(原始地址 => {
-                        const regex = /^(\[[\da-fA-F:]+\]|[\d.]+|[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?)*)(?::(\d+))?(?:#(.+))?$/;
-                        const match = 原始地址.match(regex);
 
-                        if (match) {
-                            const 节点地址 = match[1].replace(/[\[\]]/g, '');
-                            const 节点端口 = match[2] || 443;
-                            const 节点备注 = match[3] || 节点地址;
-                            return {
-                                ip: 节点地址,
-                                port: parseInt(节点端口),
-                                name: 节点备注
-                            };
-                        }
-                        return null;
-                    }).filter(item => item !== null));
-                    
-                    if (IP列表.length > 0) {
-                        const hasProtocol = evEnabled || etEnabled || vmEnabled;
-                        const useVL = hasProtocol ? evEnabled : true;
-                        
                         if (useVL) {
                             finalLinks.push(...generateLinksFromNewIPs(IP列表, user, nodeDomain, wsPath, echConfig, xhttp, disableNonTLS));
                         }
@@ -873,7 +990,7 @@ async function handleSubscriptionRequest(request, user, customDomain, piu, ipv4E
                 }
             } else {
                 // 原有的GitHub优选逻辑（单URL）
-                const newIPList = dedupePreferredEntries(await fetchAndParseNewIPs(piu));
+                const newIPList = filterIPListByCountry(dedupePreferredEntries(filterIPListByISP(await fetchAndParseNewIPs(piu), ispMobile, ispUnicom, ispTelecom)), countryCodes);
                 if (newIPList.length > 0) {
                     const hasProtocol = evEnabled || etEnabled || vmEnabled;
                     const useVL = hasProtocol ? evEnabled : true;
@@ -2027,6 +2144,12 @@ function generateHomePage(scuValue) {
                     </label>
                 </div>
             </div>
+
+            <div class="form-group">
+                <label>国家/地区筛选（可选）</label>
+                <input type="text" id="countryCodes" placeholder="留空则不限，例如：US 或 US,JP,SG">
+                <small>按节点名里标注的国家码/机房码筛选，例如 US 会同时匹配 LAX、SJC、SEA 这类美国机房。多个用逗号分隔。只排除标了其它地区的节点，没标地区的会保留。</small>
+            </div>
             
             <div class="list-item" onclick="toggleSwitch('switchTLS')" style="margin-top: 8px;">
                 <div>
@@ -2205,6 +2328,7 @@ function generateHomePage(scuValue) {
             const ispMobile = document.getElementById('ispMobile').checked;
             const ispUnicom = document.getElementById('ispUnicom').checked;
             const ispTelecom = document.getElementById('ispTelecom').checked;
+            const countryCodesInput = ((document.getElementById('countryCodes') || {}).value || '').trim();
             
             const githubUrl = document.getElementById('githubUrl').value.trim();
             const preferredDomains = document.getElementById('preferredDomains').value.trim();
@@ -2241,6 +2365,7 @@ function generateHomePage(scuValue) {
             if (!ispMobile) subscriptionUrl += '&ispMobile=no';
             if (!ispUnicom) subscriptionUrl += '&ispUnicom=no';
             if (!ispTelecom) subscriptionUrl += '&ispTelecom=no';
+            if (countryCodesInput) subscriptionUrl += \`&cc=\${encodeURIComponent(countryCodesInput)}\`;
             
             // 添加TLS控制（ECH 开启时也会在服务端强制仅 TLS）
             if (switches.switchTLS) subscriptionUrl += '&dkby=yes';
@@ -2632,6 +2757,9 @@ export default {
             const ispMobile = url.searchParams.get('ispMobile') !== 'no';
             const ispUnicom = url.searchParams.get('ispUnicom') !== 'no';
             const ispTelecom = url.searchParams.get('ispTelecom') !== 'no';
+
+            // 国家/地区筛选（cc=US 或 cc=US,JP；不传 = 不筛选）
+            const countryCodes = parseCountryCodes(url.searchParams.get('cc') || '');
             
             // TLS控制（ECH 开启时强制仅 TLS）
             let disableNonTLS = url.searchParams.get('dkby') === 'yes';
@@ -2663,7 +2791,7 @@ export default {
                 xhttp.split = false;
             }
 
-            return await handleSubscriptionRequest(request, uuid, domain, piu, ipv4Enabled, ipv6Enabled, ispMobile, ispUnicom, ispTelecom, evEnabled, etEnabled, vmEnabled, disableNonTLS, customPath, echConfig, preferredDomainInput, preferredIPInput, xhttp);
+            return await handleSubscriptionRequest(request, uuid, domain, piu, ipv4Enabled, ipv6Enabled, ispMobile, ispUnicom, ispTelecom, evEnabled, etEnabled, vmEnabled, disableNonTLS, customPath, echConfig, preferredDomainInput, preferredIPInput, xhttp, countryCodes);
         }
         
         return new Response('Not Found', { status: 404 });
