@@ -887,11 +887,11 @@ async function handleSubscriptionRequest(request, user, customDomain, piu, ipv4E
     // 优选IP
     if (epi) {
         try {
-            const customIPList = dedupePreferredEntries(await parseCustomPreferredIPs(preferredIPInput));
+            // 注意：这里不能先去重。有些列表会把同一批 IP 同时标成「移动/联通/电信」（如 cfyes），
+            // 若在运营商筛选之前去重，会只留下先出现的那份（通常是「移动」），
+            // 之后再按「联通」筛选就一个都剩不下。必须先按运营商筛、再去重。
+            const customIPList = await parseCustomPreferredIPs(preferredIPInput);
             const dynamicIPList = customIPList.length > 0
-                // 注意顺序：必须先按运营商筛选、再去重。
-                // 有些列表会把同一批 IP 同时标成「移动/联通/电信」（如 cfyes），
-                // 若先去重会留下先出现的「移动」那份，导致只勾联通时一个都筛不出来。
                 ? filterIPListByCountry(dedupePreferredEntries(filterIPListByISP(customIPList, ispMobile, ispUnicom, ispTelecom)), countryCodes)
                 : filterIPListByCountry(dedupePreferredEntries(await fetchDynamicIPs(ipv4Enabled, ipv6Enabled, ispMobile, ispUnicom, ispTelecom)), countryCodes);
             if (dynamicIPList.length > 0) {
