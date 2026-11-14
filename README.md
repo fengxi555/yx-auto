@@ -91,3 +91,6 @@ https://your-worker.workers.dev/{UUID}/sub?domain=proxy.example.com&xt=1&xmode=s
 - **`stream-one` 不能做上下行分离**，因为它上下行共用一条连接；面板选中 stream-one 时会自动禁用分离开关
 - **Surge 不支持 XHTTP**，选择 Surge 输出时会自动跳过 XHTTP 节点；Quantumult X 同理只保留 ws 节点
 - 上下行分离时，下行不通会导致整个节点不可用（客户端先建下行连接再建上行），排查时请先确认 `xdown` 地址可达、证书与 SNI 匹配
+- **优选列表自动去重**：同一个 `ip:port` 只保留一个节点。重复时优先保留节点名里**不带广告标记**（`BestCF.pages.dev`、`分享免费优选网` 等）的那条——因为各类优选源习惯把推广行塞在首行/末行。若某个 `ip:port` 只出现过一次，即使名字带广告标记也会保留，不会被误删。
+- **`path` 必须与服务端入站一致**，改过入站的 XHTTP 路径（如 `/CloudFront/` → `/Cloudflare/`）后记得同步这里的 `path` 参数，否则生成出来的节点全部 404
+

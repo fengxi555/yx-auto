@@ -323,6 +323,30 @@ function filterIPListByISP(list, ispMobile, ispUnicom, ispTelecom) {
     });
 }
 
+// 优选列表里的"广告头"标记：这类行的 ip:port 往往与真实节点重复（各源文件首末行）。
+// 注意只作为"重复时选谁"的依据，不会单独剔除——ip 不重复的广告行照常保留。
+const PREFERRED_AD_MARK_RE = /bestcf\.pages\.dev|分享免费优选网/i;
+
+// 按 ip:port 去重；同一 ip:port 出现多次时优先保留名字不带广告标记的那条
+function dedupePreferredEntries(list) {
+    if (!Array.isArray(list) || list.length < 2) return list || [];
+    const picked = new Map();  // key -> { item, isAd }
+    const order = [];
+    for (const item of list) {
+        if (!item || !item.ip) continue;
+        const key = String(item.ip).toLowerCase() + ':' + String(item.port ?? '');
+        const isAd = PREFERRED_AD_MARK_RE.test(String(item.name || item.isp || ''));
+        const prev = picked.get(key);
+        if (!prev) {
+            picked.set(key, { item, isAd });
+            order.push(key);
+        } else if (prev.isAd && !isAd) {
+            picked.set(key, { item, isAd });  // 广告行让位给真实行
+        }
+    }
+    return order.map(key => picked.get(key).item);
+}
+
 // 统一清理节点名（去零宽水印等不可见字符）并在本订阅内去重（重复名追加 _2/_3…）
 function sanitizeAndDedupeLinkNames(links) {
     const used = new Map();
@@ -422,7 +446,10 @@ function generateLinksFromSource(list, user, workerDomain, disableNonTLS = false
             if (CF_HTTPS_PORTS.includes(port)) {
                 portsToGenerate.push({ port: port, tls: true });
             } else if (CF_HTTP_PORTS.includes(port)) {
-                portsToGenerate.push({ port: port, tls: false });
+                // 仅TLS节点：显式写死的明文端口条目也要一并剔除
+                if (!disableNonTLS) {
+                    portsToGenerate.push({ port: port, tls: false });
+                }
             } else {
                 portsToGenerate.push({ port: port, tls: true });
             }
@@ -649,7 +676,7 @@ function generateVMessLinksFromSource(list, user, workerDomain, disableNonTLS = 
 }
 
 // 从GitHub IP生成链接（VLESS）
-function generateLinksFromNewIPs(list, user, workerDomain, customPath = '/', echConfig = null, xhttp = null) {
+function generateLinksFromNewIPs(list, user, workerDomain, customPath = '/', echConfig = null, xhttp = null, disableNonTLS = false) {
     const CF_HTTP_PORTS = [80, 8080, 8880, 2052, 2082, 2086, 2095];
     const CF_HTTPS_PORTS = [443, 2053, 2083, 2087, 2096, 8443];
     const links = [];
@@ -682,6 +709,8 @@ function generateLinksFromNewIPs(list, user, workerDomain, customPath = '/', ech
                 const xNodeName = `${nodeName}-${port}${xhttpSuffix(true, split)}`;
                 links.push(`${proto}://${user}@${safeAddr}:${port}?encryption=none&security=tls&sni=${workerDomain}&fp=chrome&type=xhttp&host=${workerDomain}&path=${wsPath}&mode=${xMode}${echSuffix}${xExtraSuffix}#${encodeURIComponent(xNodeName)}`);
             } else if (CF_HTTP_PORTS.includes(port)) {
+                // 仅TLS节点：明文端口不生成
+                if (disableNonTLS) return;
                 const xNodeName = `${nodeName}-${port}${xhttpSuffix(false, false)}`;
                 links.push(`${proto}://${user}@${safeAddr}:${port}?encryption=none&security=none&type=xhttp&host=${workerDomain}&path=${wsPath}&mode=${xMode}#${encodeURIComponent(xNodeName)}`);
             } else {
@@ -696,6 +725,8 @@ function generateLinksFromNewIPs(list, user, workerDomain, customPath = '/', ech
             const link = `${proto}://${user}@${item.ip}:${port}?encryption=none&security=tls&sni=${workerDomain}&fp=chrome&type=ws&host=${workerDomain}&path=${wsPath}${echSuffix}#${encodeURIComponent(wsNodeName)}`;
             links.push(link);
         } else if (CF_HTTP_PORTS.includes(port)) {
+            // 仅TLS节点：明文端口不生成
+            if (disableNonTLS) return;
             const wsNodeName = `${nodeName}-${port}-WS`;
             const link = `${proto}://${user}@${item.ip}:${port}?encryption=none&security=none&type=ws&host=${workerDomain}&path=${wsPath}#${encodeURIComponent(wsNodeName)}`;
             links.push(link);
@@ -735,7 +766,7 @@ async function handleSubscriptionRequest(request, user, customDomain, piu, ipv4E
 
     // 优选域名
     if (epd) {
-        const customDomainList = await parseCustomPreferredDomains(preferredDomainInput);
+        const customDomainList = dedupePreferredEntries(await parseCustomPreferredDomains(preferredDomainInput));
         const domainList = customDomainList.length > 0 ? customDomainList : directDomains.map(d => ({ ip: d.domain, isp: d.name || d.domain }));
         await addNodesFromList(domainList);
     }
@@ -743,8 +774,10 @@ async function handleSubscriptionRequest(request, user, customDomain, piu, ipv4E
     // 优选IP
     if (epi) {
         try {
-            const customIPList = await parseCustomPreferredIPs(preferredIPInput);
-            const dynamicIPList = customIPList.length > 0 ? filterIPListByISP(customIPList, ispMobile, ispUnicom, ispTelecom) : await fetchDynamicIPs(ipv4Enabled, ipv6Enabled, ispMobile, ispUnicom, ispTelecom);
+            const customIPList = dedupePreferredEntries(await parseCustomPreferredIPs(preferredIPInput));
+            const dynamicIPList = customIPList.length > 0
+                ? filterIPListByISP(customIPList, ispMobile, ispUnicom, ispTelecom)
+                : dedupePreferredEntries(await fetchDynamicIPs(ipv4Enabled, ipv6Enabled, ispMobile, ispUnicom, ispTelecom));
             if (dynamicIPList.length > 0) {
                 await addNodesFromList(dynamicIPList);
             }
@@ -762,7 +795,7 @@ async function handleSubscriptionRequest(request, user, customDomain, piu, ipv4E
                 const 优选API的IP = await 请求优选API([piu]);
                 if (优选API的IP && 优选API的IP.length > 0) {
                     // 解析IP字符串格式：IP:端口#备注
-                    const IP列表 = 优选API的IP.map(原始地址 => {
+                    const IP列表 = dedupePreferredEntries(优选API的IP.map(原始地址 => {
                         // 统一正则: 匹配 域名/IPv4/IPv6地址 + 可选端口 + 可选备注
                         const regex = /^(\[[\da-fA-F:]+\]|[\d.]+|[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?)*)(?::(\d+))?(?:#(.+))?$/;
                         const match = 原始地址.match(regex);
@@ -778,14 +811,14 @@ async function handleSubscriptionRequest(request, user, customDomain, piu, ipv4E
                             };
                         }
                         return null;
-                    }).filter(item => item !== null);
-                    
+                    }).filter(item => item !== null));
+
                     if (IP列表.length > 0) {
                         const hasProtocol = evEnabled || etEnabled || vmEnabled;
                         const useVL = hasProtocol ? evEnabled : true;
                         
                         if (useVL) {
-                            finalLinks.push(...generateLinksFromNewIPs(IP列表, user, nodeDomain, wsPath, echConfig, xhttp));
+                            finalLinks.push(...generateLinksFromNewIPs(IP列表, user, nodeDomain, wsPath, echConfig, xhttp, disableNonTLS));
                         }
                     }
                 }
@@ -812,7 +845,7 @@ async function handleSubscriptionRequest(request, user, customDomain, piu, ipv4E
                 
                 // 解析所有IP并生成节点
                 if (优选IP.length > 0) {
-                    const IP列表 = 优选IP.map(原始地址 => {
+                    const IP列表 = dedupePreferredEntries(优选IP.map(原始地址 => {
                         const regex = /^(\[[\da-fA-F:]+\]|[\d.]+|[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?)*)(?::(\d+))?(?:#(.+))?$/;
                         const match = 原始地址.match(regex);
 
@@ -827,26 +860,26 @@ async function handleSubscriptionRequest(request, user, customDomain, piu, ipv4E
                             };
                         }
                         return null;
-                    }).filter(item => item !== null);
+                    }).filter(item => item !== null));
                     
                     if (IP列表.length > 0) {
                         const hasProtocol = evEnabled || etEnabled || vmEnabled;
                         const useVL = hasProtocol ? evEnabled : true;
                         
                         if (useVL) {
-                            finalLinks.push(...generateLinksFromNewIPs(IP列表, user, nodeDomain, wsPath, echConfig, xhttp));
+                            finalLinks.push(...generateLinksFromNewIPs(IP列表, user, nodeDomain, wsPath, echConfig, xhttp, disableNonTLS));
                         }
                     }
                 }
             } else {
                 // 原有的GitHub优选逻辑（单URL）
-                const newIPList = await fetchAndParseNewIPs(piu);
+                const newIPList = dedupePreferredEntries(await fetchAndParseNewIPs(piu));
                 if (newIPList.length > 0) {
                     const hasProtocol = evEnabled || etEnabled || vmEnabled;
                     const useVL = hasProtocol ? evEnabled : true;
                     
                     if (useVL) {
-                        finalLinks.push(...generateLinksFromNewIPs(newIPList, user, nodeDomain, wsPath, echConfig, xhttp));
+                        finalLinks.push(...generateLinksFromNewIPs(newIPList, user, nodeDomain, wsPath, echConfig, xhttp, disableNonTLS));
                     }
                 }
             }
