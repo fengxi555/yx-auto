@@ -1322,6 +1322,52 @@ const SONY_INI_LINES = [
   "overwrite_original_rules=true",
 ];
 
+// ===== ACL4SSR 官方 Online.ini 原样搬入（第 5 套模板，2.8KB / 14 个 ruleset）=====
+// 来源：https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/config/ACL4SSR_Online.ini
+const ACL4SSR_ONLINE_INI_LINES = [
+  ";不要随意改变关键字，否则会导致出错",
+  ";acl4SSR规则-在线版（ACL4SSR_Online.ini 官方原版）",
+  "",
+  ";去广告：支持",
+  ";自动测速：支持",
+  ";微软分流：支持",
+  ";苹果分流：支持",
+  ";增强中国IP段：不支持",
+  ";增强国外GFW：不支持",
+  "",
+  "ruleset=🎯 全球直连,https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/LocalAreaNetwork.list",
+  "ruleset=🎯 全球直连,https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/UnBan.list",
+  "ruleset=🛑 全球拦截,https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/BanAD.list",
+  "ruleset=🍃 应用净化,https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/BanProgramAD.list",
+  "ruleset=📢 谷歌FCM,https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/Ruleset/GoogleFCM.list",
+  "ruleset=🎯 全球直连,https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/GoogleCN.list",
+  "ruleset=🎯 全球直连,https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/Ruleset/SteamCN.list",
+  "ruleset=Ⓜ️ 微软服务,https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/Microsoft.list",
+  "ruleset=🍎 苹果服务,https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/Apple.list",
+  "ruleset=📲 电报信息,https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/Telegram.list",
+  "ruleset=🌍 国外媒体,https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/ProxyMedia.list",
+  "ruleset=🚀 节点选择,https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/ProxyLite.list",
+  "ruleset=🎯 全球直连,https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/ChinaDomain.list",
+  "ruleset=🎯 全球直连,https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/ChinaCompanyIp.list",
+  ";ruleset=🎯 全球直连,[]GEOIP,LAN",
+  "ruleset=🎯 全球直连,[]GEOIP,CN",
+  "ruleset=🐟 漏网之鱼,[]FINAL",
+  "",
+  "custom_proxy_group=🚀 节点选择`select`[]♻️ 自动选择`[]DIRECT`.*",
+  "custom_proxy_group=♻️ 自动选择`url-test`.*`http://www.gstatic.com/generate_204`300,,50",
+  "custom_proxy_group=🌍 国外媒体`select`[]🚀 节点选择`[]♻️ 自动选择`[]🎯 全球直连`.*",
+  "custom_proxy_group=📲 电报信息`select`[]🚀 节点选择`[]🎯 全球直连`.*",
+  "custom_proxy_group=Ⓜ️ 微软服务`select`[]🎯 全球直连`[]🚀 节点选择`.*",
+  "custom_proxy_group=🍎 苹果服务`select`[]🚀 节点选择`[]🎯 全球直连`.*",
+  "custom_proxy_group=📢 谷歌FCM`select`[]🚀 节点选择`[]🎯 全球直连`[]♻️ 自动选择`.*",
+  "custom_proxy_group=🎯 全球直连`select`[]DIRECT`[]🚀 节点选择`[]♻️ 自动选择",
+  "custom_proxy_group=🛑 全球拦截`select`[]REJECT`[]DIRECT",
+  "custom_proxy_group=🍃 应用净化`select`[]REJECT`[]DIRECT",
+  "custom_proxy_group=🐟 漏网之鱼`select`[]🚀 节点选择`[]🎯 全球直连`[]♻️ 自动选择`.*",
+  "",
+  "enable_rule_generator=true",
+  "overwrite_original_rules=true",
+];
 
 // 生成Clash配置（返回YAML格式；含 fake-ip DNS，被污染域名也能按域名规则走代理）
 function generateClashConfig(links) {
@@ -2024,6 +2070,7 @@ function generateHomePage(scuValue) {
                     <option value="__noauto__" selected>默认</option>
                     <option value="__adblock__">默认（自动测速）</option>
                     <option value="__sony__">默认（索尼电视专用）</option>
+                    <option value="__online__">ACL4SSR 官方在线版（精简，3.5 千条）</option>
                               <option value="https://gist.githubusercontent.com/tindy2013/1fa08640a9088ac8652dbd40c5d2715b/raw/default_with_clash_adg.yml">默认（附带用于 Clash 的 AdGuard DNS）</option>
                     <option value="__nodefault__">不指定（使用后端默认）</option>
                 </select>
@@ -2342,7 +2389,7 @@ function generateHomePage(scuValue) {
             let relayBase = ((document.getElementById('relayBase') || {}).value || '').trim();
             while (relayBase.slice(-1) === '/') relayBase = relayBase.slice(0, -1);
             const outputBase = relayBase || baseUrl;
-            const CFG_FILE_MAP = { '__noauto__': 'clash-rules-noauto.ini', '__adblock__': 'clash-rules.ini', '__sony__': 'clash-rules-sony.ini', '__nodefault__': 'clash-rules-default.ini' };
+            const CFG_FILE_MAP = { '__noauto__': 'clash-rules-noauto.ini', '__adblock__': 'clash-rules.ini', '__sony__': 'clash-rules-sony.ini', '__online__': 'clash-rules-online.ini', '__nodefault__': 'clash-rules-default.ini' };
             const effectiveRemote = CFG_FILE_MAP[remoteConfig] ? baseUrl + '/' + uuid + '/' + CFG_FILE_MAP[remoteConfig] : remoteConfig;
             let subscriptionUrl = \`\${baseUrl}/\${uuid}/sub?domain=\${encodeURIComponent(domain)}&epd=\${switches.switchDomain ? 'yes' : 'no'}&epi=\${switches.switchIP ? 'yes' : 'no'}&egi=\${switches.switchGitHub ? 'yes' : 'no'}\`;
             
@@ -2707,6 +2754,7 @@ export default {
             'clash-rules.ini': ACL4SSR_INI_LINES,
             'clash-rules-noauto.ini': ACL4SSR_NOAUTO_INI_LINES,
             'clash-rules-sony.ini': SONY_INI_LINES,
+            'clash-rules-online.ini': ACL4SSR_ONLINE_INI_LINES,
                       'clash-rules-default.ini': null
         };
         for (const ruleFile in RULE_TPL_FILES) {
