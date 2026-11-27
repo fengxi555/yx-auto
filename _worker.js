@@ -1133,7 +1133,6 @@ const ACL4SSR_INI_LINES = [
   "ruleset=🍎 苹果服务,https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/Apple.list",
   "ruleset=📲 电报消息,https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/Telegram.list",
   "ruleset=💬 Ai平台,https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/Ruleset/AI.list",
-  "ruleset=💬 Ai平台,https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/Ruleset/AI.list",
   "ruleset=💬 Ai平台,https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/Ruleset/OpenAi.list",
   "ruleset=🎶 网易音乐,https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/Ruleset/NetEaseMusic.list",
   "ruleset=🎮 游戏平台,https://raw.githubusercontent.com/ACL4SSR/ACL4SSR/master/Clash/Ruleset/Epic.list",
@@ -1323,49 +1322,6 @@ const SONY_INI_LINES = [
   "overwrite_original_rules=true",
 ];
 
-// ===== Loyalsoldier 完整版规则集（白名单模式：没命中的全部走代理）=====
-// 说明：Loyalsoldier/clash-rules 的 release 分支给的是 rule-provider 格式（首行 payload:，
-// 条目形如 `  - '+.google.com'`），subconverter 的 classical 模式不会补类型名，所以这里用
-// subconverter 支持的 `clash-domain:` / `clash-ipcidr:` / `clash-classic:` 前缀声明源格式，
-// 由它自己把 `'+.x'` 转成 DOMAIN-SUFFIX、把 CIDR 转成 IP-CIDR、把 PROCESS-NAME 原样保留。
-// 组名必须叫 PROXY —— Loyalsoldier README 硬要求。
-const LOYAL_RULES_BASE = 'https://raw.githubusercontent.com/Loyalsoldier/clash-rules/release';
-const LOYALFULL_INI_LINES = [
-  ";Loyalsoldier 完整版规则集（白名单模式）",
-  ";不要随意改变关键字，否则会导致出错",
-  ";来源：https://github.com/Loyalsoldier/clash-rules",
-  ";白名单模式：没命中任何规则的域名走 PROXY",
-  "",
-  ";应用进程（只有 find-process-mode 非 none 时才生效）",
-  "ruleset=PROXY,clash-classic:" + LOYAL_RULES_BASE + "/applications.txt",
-  ";内网 / 私有域名",
-  "ruleset=DIRECT,clash-domain:" + LOYAL_RULES_BASE + "/private.txt",
-  ";广告拦截（20 万条）",
-  "ruleset=REJECT,clash-domain:" + LOYAL_RULES_BASE + "/reject.txt",
-  ";iCloud 走直连",
-  "ruleset=DIRECT,clash-domain:" + LOYAL_RULES_BASE + "/icloud.txt",
-  ";苹果服务走直连",
-  "ruleset=DIRECT,clash-domain:" + LOYAL_RULES_BASE + "/apple.txt",
-  ";Google 走代理",
-  "ruleset=PROXY,clash-domain:" + LOYAL_RULES_BASE + "/google.txt",
-  ";被墙域名走代理",
-  "ruleset=PROXY,clash-domain:" + LOYAL_RULES_BASE + "/proxy.txt",
-  ";国内域名走直连",
-  "ruleset=DIRECT,clash-domain:" + LOYAL_RULES_BASE + "/direct.txt",
-  ";内网 IP 走直连",
-  "ruleset=DIRECT,clash-ipcidr:" + LOYAL_RULES_BASE + "/lancidr.txt",
-  ";国内 IP 走直连",
-  "ruleset=DIRECT,clash-ipcidr:" + LOYAL_RULES_BASE + "/cncidr.txt",
-  ";Telegram IP 走代理",
-  "ruleset=PROXY,clash-ipcidr:" + LOYAL_RULES_BASE + "/telegramcidr.txt",
-  "ruleset=DIRECT,[]GEOIP,CN",
-  "ruleset=PROXY,[]FINAL",
-  "",
-  "custom_proxy_group=PROXY`select`[]DIRECT`.*",
-  "",
-  "enable_rule_generator=true",
-  "overwrite_original_rules=true",
-];
 
 // 生成Clash配置（返回YAML格式；含 fake-ip DNS，被污染域名也能按域名规则走代理）
 function generateClashConfig(links) {
@@ -2068,8 +2024,7 @@ function generateHomePage(scuValue) {
                     <option value="__noauto__" selected>默认</option>
                     <option value="__adblock__">默认（自动测速）</option>
                     <option value="__sony__">默认（索尼电视专用）</option>
-                    <option value="__loyalfull__">Loyalsoldier 完整版（白名单，35万条规则）</option>
-                    <option value="https://gist.githubusercontent.com/tindy2013/1fa08640a9088ac8652dbd40c5d2715b/raw/default_with_clash_adg.yml">默认（附带用于 Clash 的 AdGuard DNS）</option>
+                              <option value="https://gist.githubusercontent.com/tindy2013/1fa08640a9088ac8652dbd40c5d2715b/raw/default_with_clash_adg.yml">默认（附带用于 Clash 的 AdGuard DNS）</option>
                     <option value="__nodefault__">不指定（使用后端默认）</option>
                 </select>
                 <small style="display: block; margin-top: 6px; color: #86868b; font-size: 13px;">用于订阅转换器生成代理组和分流规则</small>
@@ -2387,7 +2342,7 @@ function generateHomePage(scuValue) {
             let relayBase = ((document.getElementById('relayBase') || {}).value || '').trim();
             while (relayBase.slice(-1) === '/') relayBase = relayBase.slice(0, -1);
             const outputBase = relayBase || baseUrl;
-            const CFG_FILE_MAP = { '__noauto__': 'clash-rules-noauto.ini', '__adblock__': 'clash-rules.ini', '__sony__': 'clash-rules-sony.ini', '__loyalfull__': 'clash-rules-loyalfull.ini', '__nodefault__': 'clash-rules-default.ini' };
+            const CFG_FILE_MAP = { '__noauto__': 'clash-rules-noauto.ini', '__adblock__': 'clash-rules.ini', '__sony__': 'clash-rules-sony.ini', '__nodefault__': 'clash-rules-default.ini' };
             const effectiveRemote = CFG_FILE_MAP[remoteConfig] ? baseUrl + '/' + uuid + '/' + CFG_FILE_MAP[remoteConfig] : remoteConfig;
             let subscriptionUrl = \`\${baseUrl}/\${uuid}/sub?domain=\${encodeURIComponent(domain)}&epd=\${switches.switchDomain ? 'yes' : 'no'}&epi=\${switches.switchIP ? 'yes' : 'no'}&egi=\${switches.switchGitHub ? 'yes' : 'no'}\`;
             
@@ -2752,8 +2707,7 @@ export default {
             'clash-rules.ini': ACL4SSR_INI_LINES,
             'clash-rules-noauto.ini': ACL4SSR_NOAUTO_INI_LINES,
             'clash-rules-sony.ini': SONY_INI_LINES,
-            'clash-rules-loyalfull.ini': LOYALFULL_INI_LINES,
-            'clash-rules-default.ini': null
+                      'clash-rules-default.ini': null
         };
         for (const ruleFile in RULE_TPL_FILES) {
             if (path.endsWith('/' + ruleFile)) {
